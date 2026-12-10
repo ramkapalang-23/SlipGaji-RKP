@@ -2924,174 +2924,257 @@
 </Workbook>`;
     }
 
-    function downloadExcelBlob(xmlString, filename) {
-        const blob = new Blob([xmlString], { type: 'application/vnd.ms-excel;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 1200);
+    // ==========================================
+    // HYBRID EKSPOR EXCEL (ONLINE .XLSX & OFFLINE .XLS/.CSV)
+    // ==========================================
+    function triggerUniversalDownload(blobOrDataUrl, filename, isDataUrl = false) {
+        try {
+            const a = document.createElement('a');
+            a.style.display = 'none';
+            let objectUrl = null;
+
+            if (isDataUrl) {
+                a.href = blobOrDataUrl;
+            } else {
+                objectUrl = URL.createObjectURL(blobOrDataUrl);
+                a.href = objectUrl;
+            }
+
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+
+            setTimeout(() => {
+                if (a.parentNode) document.body.removeChild(a);
+                if (objectUrl) URL.revokeObjectURL(objectUrl);
+            }, 10000);
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
-    function exportToExcel() {
+    function downloadExcelBlob(xmlString, filename) {
+        const bomXml = '\uFEFF' + xmlString;
+        const blob = new Blob([bomXml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+        const ok = triggerUniversalDownload(blob, filename, false);
+
+        if (!ok) {
+            const dataUrl = 'data:application/vnd.ms-excel;charset=utf-8,' + encodeURIComponent(bomXml);
+            triggerUniversalDownload(dataUrl, filename, true);
+        }
+    }
+
+    function ensureSheetJSOnline() {
+        return new Promise((resolve) => {
+            if (typeof window.XLSX !== 'undefined') return resolve(true);
+            if (!navigator.onLine) return resolve(false);
+
+            const script = document.createElement('script');
+            script.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+            script.onload = () => resolve(typeof window.XLSX !== 'undefined');
+            script.onerror = () => resolve(false);
+            document.head.appendChild(script);
+            setTimeout(() => resolve(typeof window.XLSX !== 'undefined'), 4000);
+        });
+    }
+
+    function exportSheetsWithXLSX(sheets, baseFilename) {
+        const wb = XLSX.utils.book_new();
+        sheets.forEach(sheet => {
+            const aoa = [
+                [sheet.title],
+                [sheet.subtitle],
+                [],
+                sheet.headers,
+                ...sheet.rows.map(r => r.map(c => c ? c.value : ''))
+            ];
+            if (sheet.totalRow) {
+                aoa.push(sheet.totalRow.map((t, cIdx) => {
+                    if (!t) return '';
+                    if (t.label) return t.label;
+                    if (t.sum) {
+                        return sheet.rows.reduce((acc, r) => acc + (Number(r[cIdx] && r[cIdx].value) || 0), 0);
+                    }
+                    return '';
+                }));
+            }
+            const ws = XLSX.utils.aoa_to_sheet(aoa);
+            ws['!cols'] = (sheet.widths || []).map(w => ({ wpx: w }));
+            XLSX.utils.book_append_sheet(wb, ws, sheet.name.slice(0, 31));
+        });
+        XLSX.writeFile(wb, `${baseFilename}.xlsx`);
+    }
+
+    function buildWorkbookData() {
+        const printDateStr = formatDateTLBT(new Date());
+
+        // SHEET 1: REKAP GAJI PEKERJA
+        const rekapRows = appData.workers.map((w, idx) => {
+            const s = getWorkerSummary(w.id);
+            const statusText = s.isFullyPaid ? 'Sudah Dibayar' : (s.paidWorkWage > 0 ? 'Sebagian Lunas' : 'Belum Dibayar');
+            const statusStyle = s.isFullyPaid ? 'StatusPaid' : 'StatusUnpaid';
+            return [
+                { type: 'Number', value: idx + 1, style: 'CellCenter' },
+                { type: 'String', value: w.name, style: 'CellText' },
+                { type: 'String', value: statusText, style: statusStyle },
+                { type: 'Number', value: Number(s.panenGrossKg.toFixed(2)), style: 'CellNum' },
+                { type: 'Number', value: Number(s.panenCutKg.toFixed(2)), style: 'CellNum' },
+                { type: 'Number', value: Number(s.panenNetKg.toFixed(2)), style: 'CellNum' },
+                { type: 'Number', value: Math.round(s.upahPanen), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(s.upahMuatTruck), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(s.upahMuatLangsir), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(s.upahBongkarLangsir), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(s.upahPengaki), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(s.upahBongkar), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(s.upahPerawatan), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(s.grossWage), style: 'CellCurrencyBold' },
+                { type: 'Number', value: Math.round(s.paidWorkWage), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(s.kasbonUnpaid), style: 'CellCurrencyRed' },
+                { type: 'Number', value: Math.round(s.netWage), style: s.netWage < 0 ? 'CellCurrencyRed' : 'CellCurrencyBold' }
+            ];
+        });
+
+        // SHEET 2: RINCIAN HARIAN (BKM)
+        const bkmRows = appData.works.map((w, idx) => {
+            const worker = appData.workers.find(wk => wk.id === w.workerId) || { name: 'Pekerja Dihapus' };
+            const calc = calculateWorkItem(w);
+            const modeLabel = calc.teamCount > 1 ? `Tim ${calc.teamCount} Org` : 'Sendiri';
+            return [
+                { type: 'Number', value: idx + 1, style: 'CellCenter' },
+                { type: 'String', value: formatDateTLBT(w.date), style: 'CellCenter' },
+                { type: 'String', value: w.block || '-', style: 'CellText' },
+                { type: 'String', value: worker.name, style: 'CellText' },
+                { type: 'String', value: calc.rateObj.name, style: 'CellText' },
+                { type: 'String', value: calc.rateObj.category, style: 'CellCenter' },
+                { type: 'String', value: modeLabel, style: 'CellCenter' },
+                { type: 'Number', value: Number(calc.rawTotal.toFixed(2)), style: 'CellNum' },
+                { type: 'Number', value: Number(calc.pctCut.toFixed(2)), style: 'CellNum' },
+                { type: 'Number', value: Number(calc.netVolumeTotal.toFixed(2)), style: 'CellNum' },
+                { type: 'String', value: calc.rateObj.unit, style: 'CellCenter' },
+                { type: 'Number', value: Math.round(calc.appliedRate), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(calc.pengakiCutTotal), style: 'CellCurrencyRed' },
+                { type: 'Number', value: Math.round(calc.penalty), style: 'CellCurrencyRed' },
+                { type: 'Number', value: Math.round(calc.netWage), style: 'CellCurrencyBold' },
+                { type: 'String', value: w.paid ? 'Lunas' : 'Belum Lunas', style: w.paid ? 'StatusPaid' : 'StatusUnpaid' },
+                { type: 'String', value: w.note || '-', style: 'CellText' }
+            ];
+        });
+
+        // SHEET 3: RINCIAN KASBON PEKERJA
+        const kasbonRows = appData.kasbons.map((k, idx) => {
+            const worker = appData.workers.find(wk => wk.id === k.workerId) || { name: 'Pekerja Dihapus' };
+            const isUnpaid = k.status === 'Belum Lunas';
+            return [
+                { type: 'Number', value: idx + 1, style: 'CellCenter' },
+                { type: 'String', value: formatDateTLBT(k.date), style: 'CellCenter' },
+                { type: 'String', value: worker.name, style: 'CellText' },
+                { type: 'Number', value: Math.round(Number(k.totalAmount) || Number(k.amount) || 0), style: 'CellCurrency' },
+                { type: 'Number', value: Number(k.splitCount) || 1, style: 'CellCenter' },
+                { type: 'Number', value: Math.round(Number(k.amount) || 0), style: isUnpaid ? 'CellCurrencyRed' : 'CellCurrency' },
+                { type: 'String', value: k.status || 'Belum Lunas', style: isUnpaid ? 'StatusUnpaid' : 'StatusPaid' },
+                { type: 'String', value: k.note || '-', style: 'CellText' }
+            ];
+        });
+
+        return [
+            {
+                name: '1. Rekap Gaji Pekerja',
+                title: 'RAMP KAPALANG - LAPORAN REKAP UPAH BORONGAN KELAPA SAWIT',
+                subtitle: `Dicetak pada: ${printDateStr} | Jumlah Pekerja: ${appData.workers.length} Orang | Total BKM: ${appData.works.length} Catatan`,
+                widths: [36, 145, 105, 95, 95, 95, 105, 105, 105, 105, 100, 105, 105, 115, 110, 110, 125],
+                headers: [
+                    'No', 'Nama Pekerja', 'Status Bayar',
+                    'Tonase Kotor (Kg)', 'Pot. Sortasi (Kg)', 'Tonase Bersih (Kg)',
+                    'Upah Panen', 'Muat Truck', 'Muat Langsir', 'Bongkar Langsir',
+                    'Ngaki Buah', 'Bongkar RAM', 'Perawatan',
+                    'Total Upah Kotor', 'Sudah Dibayar', 'Potongan Kasbon', 'Sisa Gaji Bersih'
+                ],
+                rows: rekapRows,
+                totalRow: [
+                    { label: 'TOTAL KESELURUHAN PERIODE', mergeAcross: 2 },
+                    null, null,
+                    { sum: true, currency: false },
+                    { sum: true, currency: false },
+                    { sum: true, currency: false },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true }
+                ]
+            },
+            {
+                name: '2. Rincian Harian (BKM)',
+                title: 'RAMP KAPALANG - LOG RINCIAN PEKERJAAN HARIAN (BKM)',
+                subtitle: `Dicetak pada: ${printDateStr} | Seluruh Transaksi Kerja Borongan Periode Berjalan`,
+                widths: [36, 82, 110, 130, 145, 115, 88, 82, 65, 85, 58, 95, 100, 90, 115, 95, 210],
+                headers: [
+                    'No', 'Tanggal', 'Blok / Lokasi', 'Nama Pekerja', 'Jenis Pekerjaan',
+                    'Kategori', 'Mode Kerja', 'Vol. Kotor', 'Pot. (%)', 'Vol. Bersih',
+                    'Satuan', 'Tarif Satuan', 'Pot. Pengaki', 'Denda', 'Upah Bersih',
+                    'Status', 'Catatan Lapangan'
+                ],
+                rows: bkmRows,
+                totalRow: [
+                    { label: 'TOTAL RINCIAN BKM', mergeAcross: 6 },
+                    null, null, null, null, null, null,
+                    { sum: true, currency: false },
+                    null,
+                    { sum: true, currency: false },
+                    null, null,
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    null, null
+                ]
+            },
+            {
+                name: '3. Rincian Kasbon',
+                title: 'RAMP KAPALANG - DAFTAR KASBON & PINJAMAN PEKERJA',
+                subtitle: `Dicetak pada: ${printDateStr} | Rincian Kasbon Individu & Patungan Tim`,
+                widths: [36, 85, 145, 115, 78, 120, 100, 240],
+                headers: [
+                    'No', 'Tanggal', 'Nama Pekerja', 'Total Kasbon Awal',
+                    'Bagi (Org)', 'Beban Per Orang', 'Status', 'Keperluan / Keterangan'
+                ],
+                rows: kasbonRows,
+                totalRow: [
+                    { label: 'TOTAL KASBON TERCATAT', mergeAcross: 2 },
+                    null, null,
+                    { sum: true, currency: true },
+                    null,
+                    { sum: true, currency: true },
+                    null, null
+                ]
+            }
+        ];
+    }
+
+    async function exportToExcel() {
         try {
-            const printDateStr = formatDateTLBT(new Date());
-
-            // SHEET 1: REKAP GAJI PEKERJA
-            const rekapRows = appData.workers.map((w, idx) => {
-                const s = getWorkerSummary(w.id);
-                const statusText = s.isFullyPaid ? 'Sudah Dibayar' : (s.paidWorkWage > 0 ? 'Sebagian Lunas' : 'Belum Dibayar');
-                const statusStyle = s.isFullyPaid ? 'StatusPaid' : 'StatusUnpaid';
-                return [
-                    { type: 'Number', value: idx + 1, style: 'CellCenter' },
-                    { type: 'String', value: w.name, style: 'CellText' },
-                    { type: 'String', value: statusText, style: statusStyle },
-                    { type: 'Number', value: Number(s.panenGrossKg.toFixed(2)), style: 'CellNum' },
-                    { type: 'Number', value: Number(s.panenCutKg.toFixed(2)), style: 'CellNum' },
-                    { type: 'Number', value: Number(s.panenNetKg.toFixed(2)), style: 'CellNum' },
-                    { type: 'Number', value: Math.round(s.upahPanen), style: 'CellCurrency' },
-                    { type: 'Number', value: Math.round(s.upahMuatTruck), style: 'CellCurrency' },
-                    { type: 'Number', value: Math.round(s.upahMuatLangsir), style: 'CellCurrency' },
-                    { type: 'Number', value: Math.round(s.upahBongkarLangsir), style: 'CellCurrency' },
-                    { type: 'Number', value: Math.round(s.upahPengaki), style: 'CellCurrency' },
-                    { type: 'Number', value: Math.round(s.upahBongkar), style: 'CellCurrency' },
-                    { type: 'Number', value: Math.round(s.upahPerawatan), style: 'CellCurrency' },
-                    { type: 'Number', value: Math.round(s.grossWage), style: 'CellCurrencyBold' },
-                    { type: 'Number', value: Math.round(s.paidWorkWage), style: 'CellCurrency' },
-                    { type: 'Number', value: Math.round(s.kasbonUnpaid), style: 'CellCurrencyRed' },
-                    { type: 'Number', value: Math.round(s.netWage), style: s.netWage < 0 ? 'CellCurrencyRed' : 'CellCurrencyBold' }
-                ];
-            });
-
-            // SHEET 2: RINCIAN HARIAN (BKM)
-            const bkmRows = appData.works.map((w, idx) => {
-                const worker = appData.workers.find(wk => wk.id === w.workerId) || { name: 'Pekerja Dihapus' };
-                const calc = calculateWorkItem(w);
-                const modeLabel = calc.teamCount > 1 ? `Tim ${calc.teamCount} Org` : 'Sendiri';
-                return [
-                    { type: 'Number', value: idx + 1, style: 'CellCenter' },
-                    { type: 'String', value: formatDateTLBT(w.date), style: 'CellCenter' },
-                    { type: 'String', value: w.block || '-', style: 'CellText' },
-                    { type: 'String', value: worker.name, style: 'CellText' },
-                    { type: 'String', value: calc.rateObj.name, style: 'CellText' },
-                    { type: 'String', value: calc.rateObj.category, style: 'CellCenter' },
-                    { type: 'String', value: modeLabel, style: 'CellCenter' },
-                    { type: 'Number', value: Number(calc.rawTotal.toFixed(2)), style: 'CellNum' },
-                    { type: 'Number', value: Number(calc.pctCut.toFixed(2)), style: 'CellNum' },
-                    { type: 'Number', value: Number(calc.netVolumeTotal.toFixed(2)), style: 'CellNum' },
-                    { type: 'String', value: calc.rateObj.unit, style: 'CellCenter' },
-                    { type: 'Number', value: Math.round(calc.appliedRate), style: 'CellCurrency' },
-                    { type: 'Number', value: Math.round(calc.pengakiCutTotal), style: 'CellCurrencyRed' },
-                    { type: 'Number', value: Math.round(calc.penalty), style: 'CellCurrencyRed' },
-                    { type: 'Number', value: Math.round(calc.netWage), style: 'CellCurrencyBold' },
-                    { type: 'String', value: w.paid ? 'Lunas' : 'Belum Lunas', style: w.paid ? 'StatusPaid' : 'StatusUnpaid' },
-                    { type: 'String', value: w.note || '-', style: 'CellText' }
-                ];
-            });
-
-            // SHEET 3: RINCIAN KASBON PEKERJA
-            const kasbonRows = appData.kasbons.map((k, idx) => {
-                const worker = appData.workers.find(wk => wk.id === k.workerId) || { name: 'Pekerja Dihapus' };
-                const isUnpaid = k.status === 'Belum Lunas';
-                return [
-                    { type: 'Number', value: idx + 1, style: 'CellCenter' },
-                    { type: 'String', value: formatDateTLBT(k.date), style: 'CellCenter' },
-                    { type: 'String', value: worker.name, style: 'CellText' },
-                    { type: 'Number', value: Math.round(Number(k.totalAmount) || Number(k.amount) || 0), style: 'CellCurrency' },
-                    { type: 'Number', value: Number(k.splitCount) || 1, style: 'CellCenter' },
-                    { type: 'Number', value: Math.round(Number(k.amount) || 0), style: isUnpaid ? 'CellCurrencyRed' : 'CellCurrency' },
-                    { type: 'String', value: k.status || 'Belum Lunas', style: isUnpaid ? 'StatusUnpaid' : 'StatusPaid' },
-                    { type: 'String', value: k.note || '-', style: 'CellText' }
-                ];
-            });
-
-            const workbookXml = buildExcelWorkbookXml([
-                {
-                    name: '1. Rekap Gaji Pekerja',
-                    title: 'RAMP KAPALANG - LAPORAN REKAP UPAH BORONGAN KELAPA SAWIT',
-                    subtitle: `Dicetak pada: ${printDateStr} | Jumlah Pekerja: ${appData.workers.length} Orang | Total BKM: ${appData.works.length} Catatan`,
-                    widths: [36, 145, 105, 95, 95, 95, 105, 105, 105, 105, 100, 105, 105, 115, 110, 110, 125],
-                    headers: [
-                        'No', 'Nama Pekerja', 'Status Bayar',
-                        'Tonase Kotor (Kg)', 'Pot. Sortasi (Kg)', 'Tonase Bersih (Kg)',
-                        'Upah Panen', 'Muat Truck', 'Muat Langsir', 'Bongkar Langsir',
-                        'Ngaki Buah', 'Bongkar RAM', 'Perawatan',
-                        'Total Upah Kotor', 'Sudah Dibayar', 'Potongan Kasbon', 'Sisa Gaji Bersih'
-                    ],
-                    rows: rekapRows,
-                    totalRow: [
-                        { label: 'TOTAL KESELURUHAN PERIODE', mergeAcross: 2 },
-                        null, null,
-                        { sum: true, currency: false },
-                        { sum: true, currency: false },
-                        { sum: true, currency: false },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true }
-                    ]
-                },
-                {
-                    name: '2. Rincian Harian (BKM)',
-                    title: 'RAMP KAPALANG - LOG RINCIAN PEKERJAAN HARIAN (BKM)',
-                    subtitle: `Dicetak pada: ${printDateStr} | Seluruh Transaksi Kerja Borongan Periode Berjalan`,
-                    widths: [36, 82, 110, 130, 145, 115, 88, 82, 65, 85, 58, 95, 100, 90, 115, 95, 210],
-                    headers: [
-                        'No', 'Tanggal', 'Blok / Lokasi', 'Nama Pekerja', 'Jenis Pekerjaan',
-                        'Kategori', 'Mode Kerja', 'Vol. Kotor', 'Pot. (%)', 'Vol. Bersih',
-                        'Satuan', 'Tarif Satuan', 'Pot. Pengaki', 'Denda', 'Upah Bersih',
-                        'Status', 'Catatan Lapangan'
-                    ],
-                    rows: bkmRows,
-                    totalRow: [
-                        { label: 'TOTAL RINCIAN BKM', mergeAcross: 6 },
-                        null, null, null, null, null, null,
-                        { sum: true, currency: false },
-                        null,
-                        { sum: true, currency: false },
-                        null, null,
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        { sum: true, currency: true },
-                        null, null
-                    ]
-                },
-                {
-                    name: '3. Rincian Kasbon',
-                    title: 'RAMP KAPALANG - DAFTAR KASBON & PINJAMAN PEKERJA',
-                    subtitle: `Dicetak pada: ${printDateStr} | Rincian Kasbon Individu & Patungan Tim`,
-                    widths: [36, 85, 145, 115, 78, 120, 100, 240],
-                    headers: [
-                        'No', 'Tanggal', 'Nama Pekerja', 'Total Kasbon Awal',
-                        'Bagi (Org)', 'Beban Per Orang', 'Status', 'Keperluan / Keterangan'
-                    ],
-                    rows: kasbonRows,
-                    totalRow: [
-                        { label: 'TOTAL KASBON TERCATAT', mergeAcross: 2 },
-                        null, null,
-                        { sum: true, currency: true },
-                        null,
-                        { sum: true, currency: true },
-                        null, null
-                    ]
-                }
-            ]);
-
+            const sheets = buildWorkbookData();
             const fileDate = formatDateTLBT(new Date(), '-');
-            downloadExcelBlob(workbookXml, `RAMP_KAPALANG_Laporan_Gaji_${fileDate}.xls`);
-            showToast('File Excel (.xls) 3-Sheet rapi & berformat Rupiah berhasil diunduh!');
+            const baseFilename = `RAMP_KAPALANG_Laporan_Gaji_${fileDate}`;
+
+            const hasXlsx = await ensureSheetJSOnline();
+            if (hasXlsx) {
+                exportSheetsWithXLSX(sheets, baseFilename);
+                showToast('Online: File Excel (.xlsx) 3-Sheet berhasil diunduh!');
+                return;
+            }
+
+            const workbookXml = buildExcelWorkbookXml(sheets);
+            downloadExcelBlob(workbookXml, `${baseFilename}.xls`);
+            showToast('Offline: File Excel (.xls) 3-Sheet berhasil diunduh!');
         } catch (err) {
-            showToast('Gagal mengekspor file Excel', true);
+            showToast('Gagal mengekspor file Excel: ' + (err.message || ''), true);
         }
     }
 
@@ -5547,81 +5630,94 @@ ${s.paidWorkWage > 0 ? `• Sudah Dibayar (Item Lunas): -${formatRupiah(s.paidWo
         `;
     }
 
-    function exportArchiveExcel(arcId) {
-        const arc = appData.archives.find(a => a.id === arcId);
-        if (!arc) return;
+    async function exportArchiveExcel(arcId) {
+        try {
+            const arc = appData.archives.find(a => a.id === arcId);
+            if (!arc) return;
 
-        const summaryRows = (arc.workerSummaries || []).map((ws, idx) => [
-            { type: 'Number', value: idx + 1, style: 'CellCenter' },
-            { type: 'String', value: ws.name, style: 'CellText' },
-            { type: 'Number', value: Number(ws.workCount) || 0, style: 'CellCenter' },
-            { type: 'Number', value: Number((Number(ws.panenNetKg) || 0).toFixed(2)), style: 'CellNum' },
-            { type: 'Number', value: Math.round(Number(ws.grossWage) || 0), style: 'CellCurrencyBold' },
-            { type: 'Number', value: Math.round(Number(ws.kasbonUnpaid) || 0), style: 'CellCurrencyRed' },
-            { type: 'Number', value: Math.round(Number(ws.netWage) || 0), style: (Number(ws.netWage) || 0) < 0 ? 'CellCurrencyRed' : 'CellCurrencyBold' }
-        ]);
-
-        const arcWorks = (arc.works || []).map((w, idx) => {
-            const worker = appData.workers.find(wk => wk.id === w.workerId) || { name: 'Pekerja' };
-            const calc = calculateWorkItem(w);
-            return [
+            const summaryRows = (arc.workerSummaries || []).map((ws, idx) => [
                 { type: 'Number', value: idx + 1, style: 'CellCenter' },
-                { type: 'String', value: formatDateTLBT(w.date), style: 'CellCenter' },
-                { type: 'String', value: w.block || '-', style: 'CellText' },
-                { type: 'String', value: worker.name, style: 'CellText' },
-                { type: 'String', value: calc.rateObj.name, style: 'CellText' },
-                { type: 'Number', value: Number(calc.netVolumeTotal.toFixed(2)), style: 'CellNum' },
-                { type: 'String', value: calc.rateObj.unit, style: 'CellCenter' },
-                { type: 'Number', value: Math.round(calc.appliedRate), style: 'CellCurrency' },
-                { type: 'Number', value: Math.round(calc.netWage), style: 'CellCurrencyBold' },
-                { type: 'String', value: w.note || '-', style: 'CellText' }
-            ];
-        });
+                { type: 'String', value: ws.name, style: 'CellText' },
+                { type: 'Number', value: Number(ws.workCount) || 0, style: 'CellCenter' },
+                { type: 'Number', value: Number((Number(ws.panenNetKg) || 0).toFixed(2)), style: 'CellNum' },
+                { type: 'Number', value: Math.round(Number(ws.grossWage) || 0), style: 'CellCurrencyBold' },
+                { type: 'Number', value: Math.round(Number(ws.kasbonUnpaid) || 0), style: 'CellCurrencyRed' },
+                { type: 'Number', value: Math.round(Number(ws.netWage) || 0), style: (Number(ws.netWage) || 0) < 0 ? 'CellCurrencyRed' : 'CellCurrencyBold' }
+            ]);
 
-        const sheets = [
-            {
-                name: 'Rekap Arsip Periode',
-                title: `ARSIP RAMP KAPALANG - ${arc.periodName.toUpperCase()}`,
-                subtitle: `Diarsipkan pada: ${arc.archivedAt} | Total BKM: ${(arc.works || []).length} Catatan`,
-                widths: [36, 165, 95, 130, 130, 125, 135],
-                headers: ['No', 'Nama Pekerja', 'Jumlah BKM', 'Tonase Bersih (Kg)', 'Total Upah Kotor', 'Potongan Kasbon', 'Gaji Bersih'],
-                rows: summaryRows,
-                totalRow: [
-                    { label: 'TOTAL ARSIP PERIODE', mergeAcross: 1 },
-                    null,
-                    { sum: true, currency: false },
-                    { sum: true, currency: false },
-                    { sum: true, currency: true },
-                    { sum: true, currency: true },
-                    { sum: true, currency: true }
-                ]
-            }
-        ];
-
-        if (arcWorks.length > 0) {
-            sheets.push({
-                name: 'Rincian BKM Arsip',
-                title: `RINCIAN BKM ARSIP - ${arc.periodName.toUpperCase()}`,
-                subtitle: `Diarsipkan pada: ${arc.archivedAt}`,
-                widths: [36, 85, 110, 135, 150, 90, 60, 100, 120, 210],
-                headers: ['No', 'Tanggal', 'Blok / Lokasi', 'Nama Pekerja', 'Pekerjaan', 'Vol. Bersih', 'Satuan', 'Tarif', 'Upah Bersih', 'Catatan'],
-                rows: arcWorks,
-                totalRow: [
-                    { label: 'TOTAL UPAH BKM ARSIP', mergeAcross: 7 },
-                    null, null, null, null, null, null, null,
-                    { sum: true, currency: true },
-                    null
-                ]
+            const arcWorks = (arc.works || []).map((w, idx) => {
+                const worker = appData.workers.find(wk => wk.id === w.workerId) || { name: 'Pekerja' };
+                const calc = calculateWorkItem(w);
+                return [
+                    { type: 'Number', value: idx + 1, style: 'CellCenter' },
+                    { type: 'String', value: formatDateTLBT(w.date), style: 'CellCenter' },
+                    { type: 'String', value: w.block || '-', style: 'CellText' },
+                    { type: 'String', value: worker.name, style: 'CellText' },
+                    { type: 'String', value: calc.rateObj.name, style: 'CellText' },
+                    { type: 'Number', value: Number(calc.netVolumeTotal.toFixed(2)), style: 'CellNum' },
+                    { type: 'String', value: calc.rateObj.unit, style: 'CellCenter' },
+                    { type: 'Number', value: Math.round(calc.appliedRate), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(calc.netWage), style: 'CellCurrencyBold' },
+                    { type: 'String', value: w.note || '-', style: 'CellText' }
+                ];
             });
-        }
 
-        const workbookXml = buildExcelWorkbookXml(sheets);
-        const safeName = arc.periodName.replace(/[^a-zA-Z0-9_-]/g, '_');
-        downloadExcelBlob(workbookXml, `Arsip_RAMP_KAPALANG_${safeName}.xls`);
-        showToast('File Excel (.xls) arsip periode berhasil diunduh!');
+            const sheets = [
+                {
+                    name: 'Rekap Arsip Periode',
+                    title: `ARSIP RAMP KAPALANG - ${arc.periodName.toUpperCase()}`,
+                    subtitle: `Diarsipkan pada: ${arc.archivedAt} | Total BKM: ${(arc.works || []).length} Catatan`,
+                    widths: [36, 165, 95, 130, 130, 125, 135],
+                    headers: ['No', 'Nama Pekerja', 'Jumlah BKM', 'Tonase Bersih (Kg)', 'Total Upah Kotor', 'Potongan Kasbon', 'Gaji Bersih'],
+                    rows: summaryRows,
+                    totalRow: [
+                        { label: 'TOTAL ARSIP PERIODE', mergeAcross: 1 },
+                        null,
+                        { sum: true, currency: false },
+                        { sum: true, currency: false },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true }
+                    ]
+                }
+            ];
+
+            if (arcWorks.length > 0) {
+                sheets.push({
+                    name: 'Rincian BKM Arsip',
+                    title: `RINCIAN BKM ARSIP - ${arc.periodName.toUpperCase()}`,
+                    subtitle: `Diarsipkan pada: ${arc.archivedAt}`,
+                    widths: [36, 85, 110, 135, 150, 90, 60, 100, 120, 210],
+                    headers: ['No', 'Tanggal', 'Blok / Lokasi', 'Nama Pekerja', 'Pekerjaan', 'Vol. Bersih', 'Satuan', 'Tarif', 'Upah Bersih', 'Catatan'],
+                    rows: arcWorks,
+                    totalRow: [
+                        { label: 'TOTAL UPAH BKM ARSIP', mergeAcross: 7 },
+                        null, null, null, null, null, null, null,
+                        { sum: true, currency: true },
+                        null
+                    ]
+                });
+            }
+
+            const safeName = arc.periodName.replace(/[^a-zA-Z0-9_-]/g, '_');
+            const baseFilename = `Arsip_RAMP_KAPALANG_${safeName}`;
+
+            const hasXlsx = await ensureSheetJSOnline();
+            if (hasXlsx) {
+                exportSheetsWithXLSX(sheets, baseFilename);
+                showToast('Online: File Excel (.xlsx) arsip periode berhasil diunduh!');
+                return;
+            }
+
+            const workbookXml = buildExcelWorkbookXml(sheets);
+            downloadExcelBlob(workbookXml, `${baseFilename}.xls`);
+            showToast('Offline: File Excel (.xls) arsip periode berhasil diunduh!');
+        } catch (err) {
+            showToast('Gagal mengekspor Excel arsip: ' + (err.message || ''), true);
+        }
     }
 
-    function deleteArchive(arcId) {
+        function deleteArchive(arcId) {
         appData.archives = appData.archives.filter(a => a.id !== arcId);
         saveAppData();
         renderArchiveList();
