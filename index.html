@@ -1340,9 +1340,9 @@
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                 index.html
             </button>
-            <button type="button" onclick="exportToCSV()" class="btn-header" title="Ekspor rekap periode berjalan ke Excel CSV">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
-                CSV
+            <button type="button" onclick="exportToExcel()" class="btn-header" title="Ekspor laporan multi-sheet rapi ke Microsoft Excel (.xls)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="8" y1="13" x2="16" y2="17"></line><line x1="16" y1="13" x2="8" y2="17"></line></svg>
+                Excel
             </button>
             <button type="button" onclick="openArchiveModal()" class="btn-header" title="Lihat Arsip Riwayat Periode">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="21 8 21 21 3 21 3 8"></polyline><rect x="1" y="3" width="22" height="5"></rect><line x1="10" y1="12" x2="14" y2="12"></line></svg>
@@ -2599,27 +2599,500 @@
         }
     }
 
-    // Ekspor CSV Excel
-    function exportToCSV() {
-        let csv = 'Aplikasi: RAMP KAPALANG - Rekap Upah Borongan Sawit\n';
-        csv += 'Nama Pekerja,Status Bayar,Tonase Kotor Panen (Kg),Potongan Sortasi (Kg),Tonase Bersih Panen (Kg),Upah Panen (Rp),Upah Muat Truck (Rp),Upah Muat Langsir (Rp),Upah Bongkar Langsir (Rp),Upah Ngaki Buah (Rp),Upah Bongkar RAM (Rp),Upah Perawatan (Rp),Total Upah Kotor (Rp),Sudah Dibayar Item Lunas (Rp),Potongan Kasbon (Rp),Sisa Gaji Bersih (Rp)\n';
+    // ==========================================
+    // EKSPOR EXCEL MULTI-SHEET PROFESIONAL (.XLS)
+    // ==========================================
+    function escapeXmlExcel(str) {
+        return String(str === null || str === undefined ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&apos;');
+    }
 
-        appData.workers.forEach(w => {
-            const s = getWorkerSummary(w.id);
-            const statusText = s.isFullyPaid ? 'Sudah Dibayar' : (s.paidWorkWage > 0 ? 'Sebagian Lunas' : 'Belum Dibayar');
-            csv += `"${w.name}","${statusText}",${s.panenGrossKg.toFixed(2)},${s.panenCutKg.toFixed(2)},${s.panenNetKg.toFixed(2)},${Math.round(s.upahPanen)},${Math.round(s.upahMuatTruck)},${Math.round(s.upahMuatLangsir)},${Math.round(s.upahBongkarLangsir)},${Math.round(s.upahPengaki)},${Math.round(s.upahBongkar)},${Math.round(s.upahPerawatan)},${Math.round(s.grossWage)},${Math.round(s.paidWorkWage)},${Math.round(s.kasbonUnpaid)},${Math.round(s.netWage)}\n`;
-        });
+    function buildExcelWorkbookXml(sheets) {
+        const stylesXml = `
+            <Styles>
+                <Style ss:ID="Default" ss:Name="Normal">
+                    <Alignment ss:Vertical="Center"/>
+                    <Borders/>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+                    <Interior/>
+                    <NumberFormat/>
+                    <Protection/>
+                </Style>
+                <Style ss:ID="TitleBanner">
+                    <Alignment ss:Horizontal="Left" ss:Vertical="Center"/>
+                    <Font ss:FontName="Calibri" ss:Size="14" ss:Bold="1" ss:Color="#FFFFFF"/>
+                    <Interior ss:Color="#052E16" ss:Pattern="Solid"/>
+                </Style>
+                <Style ss:ID="SubTitleBanner">
+                    <Alignment ss:Horizontal="Left" ss:Vertical="Center"/>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#DCFCE7"/>
+                    <Interior ss:Color="#14532D" ss:Pattern="Solid"/>
+                </Style>
+                <Style ss:ID="TableHeader">
+                    <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#7F1D1D"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#15803D"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#15803D"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#15803D"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
+                    <Interior ss:Color="#14532D" ss:Pattern="Solid"/>
+                </Style>
+                <Style ss:ID="CellText">
+                    <Alignment ss:Horizontal="Left" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+                </Style>
+                <Style ss:ID="CellTextAlt">
+                    <Alignment ss:Horizontal="Left" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+                    <Interior ss:Color="#F0FDF4" ss:Pattern="Solid"/>
+                </Style>
+                <Style ss:ID="CellCenter">
+                    <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+                </Style>
+                <Style ss:ID="CellCenterAlt">
+                    <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+                    <Interior ss:Color="#F0FDF4" ss:Pattern="Solid"/>
+                </Style>
+                <Style ss:ID="CellNum">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+                    <NumberFormat ss:Format="#,##0.##"/>
+                </Style>
+                <Style ss:ID="CellNumAlt">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+                    <Interior ss:Color="#F0FDF4" ss:Pattern="Solid"/>
+                    <NumberFormat ss:Format="#,##0.##"/>
+                </Style>
+                <Style ss:ID="CellCurrency">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+                    <NumberFormat ss:Format="&quot;Rp &quot;#,##0;&quot;-Rp &quot;#,##0;&quot;Rp 0&quot;"/>
+                </Style>
+                <Style ss:ID="CellCurrencyAlt">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+                    <Interior ss:Color="#F0FDF4" ss:Pattern="Solid"/>
+                    <NumberFormat ss:Format="&quot;Rp &quot;#,##0;&quot;-Rp &quot;#,##0;&quot;Rp 0&quot;"/>
+                </Style>
+                <Style ss:ID="CellCurrencyBold">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#14532D"/>
+                    <NumberFormat ss:Format="&quot;Rp &quot;#,##0;&quot;-Rp &quot;#,##0;&quot;Rp 0&quot;"/>
+                </Style>
+                <Style ss:ID="CellCurrencyBoldAlt">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#14532D"/>
+                    <Interior ss:Color="#F0FDF4" ss:Pattern="Solid"/>
+                    <NumberFormat ss:Format="&quot;Rp &quot;#,##0;&quot;-Rp &quot;#,##0;&quot;Rp 0&quot;"/>
+                </Style>
+                <Style ss:ID="CellCurrencyRed">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#BE123C"/>
+                    <NumberFormat ss:Format="&quot;Rp &quot;#,##0;&quot;-Rp &quot;#,##0;&quot;Rp 0&quot;"/>
+                </Style>
+                <Style ss:ID="CellCurrencyRedAlt">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#BE123C"/>
+                    <Interior ss:Color="#F0FDF4" ss:Pattern="Solid"/>
+                    <NumberFormat ss:Format="&quot;Rp &quot;#,##0;&quot;-Rp &quot;#,##0;&quot;Rp 0&quot;"/>
+                </Style>
+                <Style ss:ID="StatusPaid">
+                    <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#14532D"/>
+                    <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
+                </Style>
+                <Style ss:ID="StatusUnpaid">
+                    <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#B45309"/>
+                    <Interior ss:Color="#FEF3C7" ss:Pattern="Solid"/>
+                </Style>
+                <Style ss:ID="TotalLabel">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Double" ss:Weight="2" ss:Color="#052E16"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#86EFAC"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#86EFAC"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#15803D"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#052E16"/>
+                    <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
+                </Style>
+                <Style ss:ID="TotalNum">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Double" ss:Weight="2" ss:Color="#052E16"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#86EFAC"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#86EFAC"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#15803D"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#052E16"/>
+                    <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
+                    <NumberFormat ss:Format="#,##0.##"/>
+                </Style>
+                <Style ss:ID="TotalCurrency">
+                    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+                    <Borders>
+                        <Border ss:Position="Bottom" ss:LineStyle="Double" ss:Weight="2" ss:Color="#052E16"/>
+                        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#86EFAC"/>
+                        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#86EFAC"/>
+                        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#15803D"/>
+                    </Borders>
+                    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#052E16"/>
+                    <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
+                    <NumberFormat ss:Format="&quot;Rp &quot;#,##0;&quot;-Rp &quot;#,##0;&quot;Rp 0&quot;"/>
+                </Style>
+            </Styles>`;
 
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const worksheetsXml = sheets.map(sheet => {
+            const colCount = sheet.headers.length;
+            const colsXml = sheet.widths.map(w => `<Column ss:AutoFitWidth="0" ss:Width="${w}"/>`).join('');
+
+            const bannerRow1 = `<Row ss:Height="26"><Cell ss:MergeAcross="${colCount - 1}" ss:StyleID="TitleBanner"><Data ss:Type="String">${escapeXmlExcel(sheet.title)}</Data></Cell></Row>`;
+            const bannerRow2 = `<Row ss:Height="20"><Cell ss:MergeAcross="${colCount - 1}" ss:StyleID="SubTitleBanner"><Data ss:Type="String">${escapeXmlExcel(sheet.subtitle)}</Data></Cell></Row>`;
+            const spacerRow = `<Row ss:Height="8"></Row>`;
+
+            const headerRow = `<Row ss:Height="28">` + sheet.headers.map(h =>
+                `<Cell ss:StyleID="TableHeader"><Data ss:Type="String">${escapeXmlExcel(h)}</Data></Cell>`
+            ).join('') + `</Row>`;
+
+            const dataStartRow = 5;
+            const dataRowsXml = sheet.rows.map((rowCells, rIdx) => {
+                const isAlt = rIdx % 2 === 1;
+                const cellsXml = rowCells.map(cell => {
+                    const type = cell.type || 'String';
+                    let styleId = cell.style || (type === 'Number' ? 'CellNum' : 'CellText');
+                    if (isAlt && ['CellText', 'CellCenter', 'CellNum', 'CellCurrency', 'CellCurrencyBold', 'CellCurrencyRed'].includes(styleId)) {
+                        styleId += 'Alt';
+                    }
+                    const formulaAttr = cell.formula ? ` ss:Formula="${escapeXmlExcel(cell.formula)}"` : '';
+                    const valStr = type === 'Number' ? String(Number(cell.value) || 0) : escapeXmlExcel(cell.value);
+                    return `<Cell ss:StyleID="${styleId}"${formulaAttr}><Data ss:Type="${type}">${valStr}</Data></Cell>`;
+                }).join('');
+                return `<Row ss:Height="21">${cellsXml}</Row>`;
+            }).join('');
+
+            let totalRowXml = '';
+            if (sheet.totalRow && sheet.rows.length > 0) {
+                const dataEndRow = dataStartRow + sheet.rows.length - 1;
+                const totalCellsXml = sheet.totalRow.map((tCell, cIdx) => {
+                    if (tCell.label) {
+                        const mergeAttr = tCell.mergeAcross ? ` ss:MergeAcross="${tCell.mergeAcross}"` : '';
+                        return `<Cell ss:Index="${cIdx + 1}"${mergeAttr} ss:StyleID="TotalLabel"><Data ss:Type="String">${escapeXmlExcel(tCell.label)}</Data></Cell>`;
+                    }
+                    if (tCell.sum) {
+                        const styleId = tCell.currency ? 'TotalCurrency' : 'TotalNum';
+                        return `<Cell ss:Index="${cIdx + 1}" ss:StyleID="${styleId}" ss:Formula="=SUM(R${dataStartRow}C${cIdx + 1}:R${dataEndRow}C${cIdx + 1})"><Data ss:Type="Number">0</Data></Cell>`;
+                    }
+                    return '';
+                }).join('');
+                totalRowXml = `<Row ss:Height="24">${totalCellsXml}</Row>`;
+            }
+
+            const safeSheetName = escapeXmlExcel(sheet.name.slice(0, 31));
+            return `
+                <Worksheet ss:Name="${safeSheetName}">
+                    <Table ss:ExpandedColumnCount="${colCount}" ss:ExpandedRowCount="${sheet.rows.length + 6}" x:FullColumns="1" x:FullRows="1">
+                        ${colsXml}
+                        ${bannerRow1}
+                        ${bannerRow2}
+                        ${spacerRow}
+                        ${headerRow}
+                        ${dataRowsXml}
+                        ${totalRowXml}
+                    </Table>
+                    <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+                        <PageSetup>
+                            <Layout x:Orientation="Landscape"/>
+                            <PageMargins x:Bottom="0.4" x:Left="0.3" x:Right="0.3" x:Top="0.4"/>
+                        </PageSetup>
+                        <FitToPage/>
+                        <Print>
+                            <FitWidth>1</FitWidth>
+                            <FitHeight>0</FitHeight>
+                        </Print>
+                        <FreezePanes/>
+                        <FrozenNoSplit/>
+                        <SplitHorizontal>4</SplitHorizontal>
+                        <TopRowBottomPane>4</TopRowBottomPane>
+                        <ActivePane>2</ActivePane>
+                    </WorksheetOptions>
+                </Worksheet>`;
+        }).join('');
+
+        return `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:html="http://www.w3.org/TR/REC-html40">
+    ${stylesXml}
+    ${worksheetsXml}
+</Workbook>`;
+    }
+
+    function downloadExcelBlob(xmlString, filename) {
+        const blob = new Blob([xmlString], { type: 'application/vnd.ms-excel;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `RAMP_KAPALANG_Rekap_Gaji_${new Date().toISOString().split('T')[0]}.csv`;
+        a.download = filename;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast('File CSV rekap gaji RAMP KAPALANG diunduh!');
+        setTimeout(() => URL.revokeObjectURL(url), 1200);
+    }
+
+    function exportToExcel() {
+        try {
+            const printDateStr = formatDateTLBT(new Date());
+
+            // SHEET 1: REKAP GAJI PEKERJA
+            const rekapRows = appData.workers.map((w, idx) => {
+                const s = getWorkerSummary(w.id);
+                const statusText = s.isFullyPaid ? 'Sudah Dibayar' : (s.paidWorkWage > 0 ? 'Sebagian Lunas' : 'Belum Dibayar');
+                const statusStyle = s.isFullyPaid ? 'StatusPaid' : 'StatusUnpaid';
+                return [
+                    { type: 'Number', value: idx + 1, style: 'CellCenter' },
+                    { type: 'String', value: w.name, style: 'CellText' },
+                    { type: 'String', value: statusText, style: statusStyle },
+                    { type: 'Number', value: Number(s.panenGrossKg.toFixed(2)), style: 'CellNum' },
+                    { type: 'Number', value: Number(s.panenCutKg.toFixed(2)), style: 'CellNum' },
+                    { type: 'Number', value: Number(s.panenNetKg.toFixed(2)), style: 'CellNum' },
+                    { type: 'Number', value: Math.round(s.upahPanen), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(s.upahMuatTruck), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(s.upahMuatLangsir), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(s.upahBongkarLangsir), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(s.upahPengaki), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(s.upahBongkar), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(s.upahPerawatan), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(s.grossWage), style: 'CellCurrencyBold' },
+                    { type: 'Number', value: Math.round(s.paidWorkWage), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(s.kasbonUnpaid), style: 'CellCurrencyRed' },
+                    { type: 'Number', value: Math.round(s.netWage), style: s.netWage < 0 ? 'CellCurrencyRed' : 'CellCurrencyBold' }
+                ];
+            });
+
+            // SHEET 2: RINCIAN HARIAN (BKM)
+            const bkmRows = appData.works.map((w, idx) => {
+                const worker = appData.workers.find(wk => wk.id === w.workerId) || { name: 'Pekerja Dihapus' };
+                const calc = calculateWorkItem(w);
+                const modeLabel = calc.teamCount > 1 ? `Tim ${calc.teamCount} Org` : 'Sendiri';
+                return [
+                    { type: 'Number', value: idx + 1, style: 'CellCenter' },
+                    { type: 'String', value: formatDateTLBT(w.date), style: 'CellCenter' },
+                    { type: 'String', value: w.block || '-', style: 'CellText' },
+                    { type: 'String', value: worker.name, style: 'CellText' },
+                    { type: 'String', value: calc.rateObj.name, style: 'CellText' },
+                    { type: 'String', value: calc.rateObj.category, style: 'CellCenter' },
+                    { type: 'String', value: modeLabel, style: 'CellCenter' },
+                    { type: 'Number', value: Number(calc.rawTotal.toFixed(2)), style: 'CellNum' },
+                    { type: 'Number', value: Number(calc.pctCut.toFixed(2)), style: 'CellNum' },
+                    { type: 'Number', value: Number(calc.netVolumeTotal.toFixed(2)), style: 'CellNum' },
+                    { type: 'String', value: calc.rateObj.unit, style: 'CellCenter' },
+                    { type: 'Number', value: Math.round(calc.appliedRate), style: 'CellCurrency' },
+                    { type: 'Number', value: Math.round(calc.pengakiCutTotal), style: 'CellCurrencyRed' },
+                    { type: 'Number', value: Math.round(calc.penalty), style: 'CellCurrencyRed' },
+                    { type: 'Number', value: Math.round(calc.netWage), style: 'CellCurrencyBold' },
+                    { type: 'String', value: w.paid ? 'Lunas' : 'Belum Lunas', style: w.paid ? 'StatusPaid' : 'StatusUnpaid' },
+                    { type: 'String', value: w.note || '-', style: 'CellText' }
+                ];
+            });
+
+            // SHEET 3: RINCIAN KASBON PEKERJA
+            const kasbonRows = appData.kasbons.map((k, idx) => {
+                const worker = appData.workers.find(wk => wk.id === k.workerId) || { name: 'Pekerja Dihapus' };
+                const isUnpaid = k.status === 'Belum Lunas';
+                return [
+                    { type: 'Number', value: idx + 1, style: 'CellCenter' },
+                    { type: 'String', value: formatDateTLBT(k.date), style: 'CellCenter' },
+                    { type: 'String', value: worker.name, style: 'CellText' },
+                    { type: 'Number', value: Math.round(Number(k.totalAmount) || Number(k.amount) || 0), style: 'CellCurrency' },
+                    { type: 'Number', value: Number(k.splitCount) || 1, style: 'CellCenter' },
+                    { type: 'Number', value: Math.round(Number(k.amount) || 0), style: isUnpaid ? 'CellCurrencyRed' : 'CellCurrency' },
+                    { type: 'String', value: k.status || 'Belum Lunas', style: isUnpaid ? 'StatusUnpaid' : 'StatusPaid' },
+                    { type: 'String', value: k.note || '-', style: 'CellText' }
+                ];
+            });
+
+            const workbookXml = buildExcelWorkbookXml([
+                {
+                    name: '1. Rekap Gaji Pekerja',
+                    title: 'RAMP KAPALANG - LAPORAN REKAP UPAH BORONGAN KELAPA SAWIT',
+                    subtitle: `Dicetak pada: ${printDateStr} | Jumlah Pekerja: ${appData.workers.length} Orang | Total BKM: ${appData.works.length} Catatan`,
+                    widths: [36, 145, 105, 95, 95, 95, 105, 105, 105, 105, 100, 105, 105, 115, 110, 110, 125],
+                    headers: [
+                        'No', 'Nama Pekerja', 'Status Bayar',
+                        'Tonase Kotor (Kg)', 'Pot. Sortasi (Kg)', 'Tonase Bersih (Kg)',
+                        'Upah Panen', 'Muat Truck', 'Muat Langsir', 'Bongkar Langsir',
+                        'Ngaki Buah', 'Bongkar RAM', 'Perawatan',
+                        'Total Upah Kotor', 'Sudah Dibayar', 'Potongan Kasbon', 'Sisa Gaji Bersih'
+                    ],
+                    rows: rekapRows,
+                    totalRow: [
+                        { label: 'TOTAL KESELURUHAN PERIODE', mergeAcross: 2 },
+                        null, null,
+                        { sum: true, currency: false },
+                        { sum: true, currency: false },
+                        { sum: true, currency: false },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true }
+                    ]
+                },
+                {
+                    name: '2. Rincian Harian (BKM)',
+                    title: 'RAMP KAPALANG - LOG RINCIAN PEKERJAAN HARIAN (BKM)',
+                    subtitle: `Dicetak pada: ${printDateStr} | Seluruh Transaksi Kerja Borongan Periode Berjalan`,
+                    widths: [36, 82, 110, 130, 145, 115, 88, 82, 65, 85, 58, 95, 100, 90, 115, 95, 210],
+                    headers: [
+                        'No', 'Tanggal', 'Blok / Lokasi', 'Nama Pekerja', 'Jenis Pekerjaan',
+                        'Kategori', 'Mode Kerja', 'Vol. Kotor', 'Pot. (%)', 'Vol. Bersih',
+                        'Satuan', 'Tarif Satuan', 'Pot. Pengaki', 'Denda', 'Upah Bersih',
+                        'Status', 'Catatan Lapangan'
+                    ],
+                    rows: bkmRows,
+                    totalRow: [
+                        { label: 'TOTAL RINCIAN BKM', mergeAcross: 6 },
+                        null, null, null, null, null, null,
+                        { sum: true, currency: false },
+                        null,
+                        { sum: true, currency: false },
+                        null, null,
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        { sum: true, currency: true },
+                        null, null
+                    ]
+                },
+                {
+                    name: '3. Rincian Kasbon',
+                    title: 'RAMP KAPALANG - DAFTAR KASBON & PINJAMAN PEKERJA',
+                    subtitle: `Dicetak pada: ${printDateStr} | Rincian Kasbon Individu & Patungan Tim`,
+                    widths: [36, 85, 145, 115, 78, 120, 100, 240],
+                    headers: [
+                        'No', 'Tanggal', 'Nama Pekerja', 'Total Kasbon Awal',
+                        'Bagi (Org)', 'Beban Per Orang', 'Status', 'Keperluan / Keterangan'
+                    ],
+                    rows: kasbonRows,
+                    totalRow: [
+                        { label: 'TOTAL KASBON TERCATAT', mergeAcross: 2 },
+                        null, null,
+                        { sum: true, currency: true },
+                        null,
+                        { sum: true, currency: true },
+                        null, null
+                    ]
+                }
+            ]);
+
+            const fileDate = formatDateTLBT(new Date(), '-');
+            downloadExcelBlob(workbookXml, `RAMP_KAPALANG_Laporan_Gaji_${fileDate}.xls`);
+            showToast('File Excel (.xls) 3-Sheet rapi & berformat Rupiah berhasil diunduh!');
+        } catch (err) {
+            showToast('Gagal mengekspor file Excel', true);
+        }
     }
 
     // Navigasi 5 Tab
@@ -5033,7 +5506,7 @@ ${s.paidWorkWage > 0 ? `• Sudah Dibayar (Item Lunas): -${formatRupiah(s.paidWo
                 </div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
                     <button type="button" onclick="viewArchiveDetail('${arc.id}')" class="btn-rate-action edit">Lihat Rincian</button>
-                    <button type="button" onclick="exportArchiveCSV('${arc.id}')" class="btn-rate-action">Ekspor CSV</button>
+                    <button type="button" onclick="exportArchiveExcel('${arc.id}')" class="btn-rate-action edit">📊 Ekspor Excel</button>
                     <button type="button" onclick="deleteArchive('${arc.id}')" class="btn-rate-action del">Hapus</button>
                 </div>
             </div>
@@ -5074,24 +5547,78 @@ ${s.paidWorkWage > 0 ? `• Sudah Dibayar (Item Lunas): -${formatRupiah(s.paidWo
         `;
     }
 
-    function exportArchiveCSV(arcId) {
+    function exportArchiveExcel(arcId) {
         const arc = appData.archives.find(a => a.id === arcId);
         if (!arc) return;
-        let csv = `Arsip RAMP KAPALANG: ${arc.periodName} (${arc.archivedAt})\n`;
-        csv += 'Nama Pekerja,Jumlah BKM,Tonase Bersih Panen (Kg),Total Upah Kotor (Rp),Potongan Kasbon (Rp),Gaji Bersih (Rp)\n';
-        arc.workerSummaries.forEach(ws => {
-            csv += `"${ws.name}",${ws.workCount},${ws.panenNetKg.toFixed(2)},${Math.round(ws.grossWage)},${Math.round(ws.kasbonUnpaid)},${Math.round(ws.netWage)}\n`;
+
+        const summaryRows = (arc.workerSummaries || []).map((ws, idx) => [
+            { type: 'Number', value: idx + 1, style: 'CellCenter' },
+            { type: 'String', value: ws.name, style: 'CellText' },
+            { type: 'Number', value: Number(ws.workCount) || 0, style: 'CellCenter' },
+            { type: 'Number', value: Number((Number(ws.panenNetKg) || 0).toFixed(2)), style: 'CellNum' },
+            { type: 'Number', value: Math.round(Number(ws.grossWage) || 0), style: 'CellCurrencyBold' },
+            { type: 'Number', value: Math.round(Number(ws.kasbonUnpaid) || 0), style: 'CellCurrencyRed' },
+            { type: 'Number', value: Math.round(Number(ws.netWage) || 0), style: (Number(ws.netWage) || 0) < 0 ? 'CellCurrencyRed' : 'CellCurrencyBold' }
+        ]);
+
+        const arcWorks = (arc.works || []).map((w, idx) => {
+            const worker = appData.workers.find(wk => wk.id === w.workerId) || { name: 'Pekerja' };
+            const calc = calculateWorkItem(w);
+            return [
+                { type: 'Number', value: idx + 1, style: 'CellCenter' },
+                { type: 'String', value: formatDateTLBT(w.date), style: 'CellCenter' },
+                { type: 'String', value: w.block || '-', style: 'CellText' },
+                { type: 'String', value: worker.name, style: 'CellText' },
+                { type: 'String', value: calc.rateObj.name, style: 'CellText' },
+                { type: 'Number', value: Number(calc.netVolumeTotal.toFixed(2)), style: 'CellNum' },
+                { type: 'String', value: calc.rateObj.unit, style: 'CellCenter' },
+                { type: 'Number', value: Math.round(calc.appliedRate), style: 'CellCurrency' },
+                { type: 'Number', value: Math.round(calc.netWage), style: 'CellCurrencyBold' },
+                { type: 'String', value: w.note || '-', style: 'CellText' }
+            ];
         });
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Arsip_${arc.periodName.replace(/[^a-zA-Z0-9_-]/g, '_')}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast('CSV arsip periode berhasil diunduh!');
+
+        const sheets = [
+            {
+                name: 'Rekap Arsip Periode',
+                title: `ARSIP RAMP KAPALANG - ${arc.periodName.toUpperCase()}`,
+                subtitle: `Diarsipkan pada: ${arc.archivedAt} | Total BKM: ${(arc.works || []).length} Catatan`,
+                widths: [36, 165, 95, 130, 130, 125, 135],
+                headers: ['No', 'Nama Pekerja', 'Jumlah BKM', 'Tonase Bersih (Kg)', 'Total Upah Kotor', 'Potongan Kasbon', 'Gaji Bersih'],
+                rows: summaryRows,
+                totalRow: [
+                    { label: 'TOTAL ARSIP PERIODE', mergeAcross: 1 },
+                    null,
+                    { sum: true, currency: false },
+                    { sum: true, currency: false },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true },
+                    { sum: true, currency: true }
+                ]
+            }
+        ];
+
+        if (arcWorks.length > 0) {
+            sheets.push({
+                name: 'Rincian BKM Arsip',
+                title: `RINCIAN BKM ARSIP - ${arc.periodName.toUpperCase()}`,
+                subtitle: `Diarsipkan pada: ${arc.archivedAt}`,
+                widths: [36, 85, 110, 135, 150, 90, 60, 100, 120, 210],
+                headers: ['No', 'Tanggal', 'Blok / Lokasi', 'Nama Pekerja', 'Pekerjaan', 'Vol. Bersih', 'Satuan', 'Tarif', 'Upah Bersih', 'Catatan'],
+                rows: arcWorks,
+                totalRow: [
+                    { label: 'TOTAL UPAH BKM ARSIP', mergeAcross: 7 },
+                    null, null, null, null, null, null, null,
+                    { sum: true, currency: true },
+                    null
+                ]
+            });
+        }
+
+        const workbookXml = buildExcelWorkbookXml(sheets);
+        const safeName = arc.periodName.replace(/[^a-zA-Z0-9_-]/g, '_');
+        downloadExcelBlob(workbookXml, `Arsip_RAMP_KAPALANG_${safeName}.xls`);
+        showToast('File Excel (.xls) arsip periode berhasil diunduh!');
     }
 
     function deleteArchive(arcId) {
